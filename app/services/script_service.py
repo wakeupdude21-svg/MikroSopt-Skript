@@ -522,6 +522,10 @@ class ScriptService:
 
     def import_sessions_db(self, payload: bytes) -> dict[str, Any]:
         """Validate and atomically install an uploaded sessions.db file."""
+        if self.is_running:
+            raise ScriptAlreadyRunningError(
+                "Stop the active script run before importing sessions.db"
+            )
         if not payload:
             raise InvalidSessionDatabaseError("Uploaded sessions.db is empty")
         if len(payload) > _MAX_SESSION_DB_BYTES:
@@ -537,6 +541,11 @@ class ScriptService:
 
             conn = sqlite3.connect(tmp_name, timeout=5.0)
             try:
+                integrity = conn.execute("PRAGMA integrity_check").fetchone()
+                if not integrity or integrity[0] != "ok":
+                    raise InvalidSessionDatabaseError(
+                        f"Uploaded SQLite database failed integrity check: {integrity}"
+                    )
                 row = conn.execute(
                     "SELECT name FROM sqlite_master WHERE type='table' AND name='sessions'"
                 ).fetchone()
@@ -550,6 +559,12 @@ class ScriptService:
                 conn.close()
 
             target_db = self.session_path / "sessions.db"
+            # Remove stale WAL/SHM/journal sidecar files before replacing sessions.db
+            for suffix in ("-wal", "-shm", "-journal"):
+                sidecar = Path(f"{target_db}{suffix}")
+                if sidecar.exists():
+                    sidecar.unlink()
+
             os.replace(tmp_name, target_db)
             return {
                 "imported": True,

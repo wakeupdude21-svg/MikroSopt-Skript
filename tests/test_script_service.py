@@ -150,6 +150,12 @@ def test_script_api_status_logs_and_session_import(tmp_path: Path, make_settings
         conn.commit()
         conn.close()
 
+        # Pre-create stale WAL/SHM sidecar files to ensure import cleans them up
+        sessions_dir = data_dir / "sessions"
+        sessions_dir.mkdir(parents=True, exist_ok=True)
+        (sessions_dir / "sessions.db-wal").write_bytes(b"stale-wal-bytes")
+        (sessions_dir / "sessions.db-shm").write_bytes(b"stale-shm-bytes")
+
         ok_upload = tc.post(
             "/api/v1/script/sessions/import",
             headers=headers,
@@ -158,7 +164,9 @@ def test_script_api_status_logs_and_session_import(tmp_path: Path, make_settings
         assert ok_upload.status_code == 200
         assert ok_upload.json()["imported"] is True
         assert ok_upload.json()["sessions_count"] == 1
-        assert (data_dir / "sessions" / "sessions.db").is_file()
+        assert (sessions_dir / "sessions.db").is_file()
+        assert not (sessions_dir / "sessions.db-wal").exists()
+        assert not (sessions_dir / "sessions.db-shm").exists()
 
         # Logs endpoint returns clean structure
         logs_resp = tc.get("/api/v1/script/logs?tail=50", headers=headers)

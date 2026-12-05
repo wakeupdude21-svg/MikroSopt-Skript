@@ -540,6 +540,10 @@ def create_app(
         raw_bytes = await request.body()
         try:
             return script_service.import_sessions_db(raw_bytes)
+        except ScriptAlreadyRunningError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+            ) from exc
         except InvalidSessionDatabaseError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
