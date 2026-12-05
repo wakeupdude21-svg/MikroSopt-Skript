@@ -1,8 +1,41 @@
-# Microsoft Rewards Companion — Railway Edition
+# Microsoft Rewards Companion & Script
 
-A lightweight, compliant, headless companion service for managing your daily **Microsoft Rewards** routine on **Railway** using Docker, SQLite persistence (`/data/rewards.db`), FastAPI, APScheduler / Railway Cron, and rich Discord notifications.
+This repository combines two components in a single workspace:
 
-> **Strict Compliance Notice:** This service **never** automates Bing searches, quizzes, point-earning tasks, Microsoft account logins, CAPTCHA/MFA prompts, email verification, or proxy/fingerprint spoofing. It helps you organize your manual routine, track checklists and notes, preserve streaks/history, and receive reliable Discord reminders.
+1. **Microsoft Rewards Script (`src/`, `scripts/`, `package.json`)** — Merged from [TheNetsky/Microsoft-Rewards-Script](https://github.com/TheNetsky/Microsoft-Rewards-Script) (v5, TypeScript / Node.js >= 24, Patchright browser & API modes, saved sessions, and Control API).
+2. **Microsoft Rewards Companion (`app/`, `tests/`, `Dockerfile`, `railway.toml`)** — Python 3.12+ / FastAPI service for Railway scheduling, SQLite checklist/history persistence (`/data/rewards.db`), Discord reminders, and optional slash commands.
+
+---
+
+## Microsoft Rewards Script (Node.js / TypeScript)
+
+Requires **Node.js 24+**. See [docs/SCRIPT_README.md](docs/SCRIPT_README.md), [docs/usage.md](docs/usage.md), and [docs/control-api.md](docs/control-api.md) for full details.
+
+```bash
+npm ci
+npm run install:browser
+npm run build
+```
+
+Configure accounts and settings (copying `env.example` -> `.env` and `config.example.json` -> `config.json`), then run:
+
+```bash
+npm start         # Run the script (dist/index.js)
+npm run api       # Start the Control API server (dist/control-api/server.js)
+npm run check     # Build, type-check Control API, ESLint, and Prettier check
+```
+
+For Docker Compose deployment of the script, use `compose.yaml` (which builds `Dockerfile.script`):
+
+```bash
+docker compose up -d --build
+```
+
+---
+
+## Microsoft Rewards Companion (Python / Railway Edition)
+
+A lightweight headless companion service for managing your daily **Microsoft Rewards** routine on **Railway** using Docker, SQLite persistence (`/data/rewards.db`), FastAPI, APScheduler / Railway Cron, and rich Discord notifications.
 
 ---
 
@@ -151,8 +184,17 @@ If you prefer Railway's native Cron scheduler for one-shot reminders:
    python -m app.cli register-commands
    ```
 
-### 8. (Optional) Enabling Read-Only Playwright Inspection in Docker
-To include Chromium in the Docker image, pass build argument `INSTALL_PLAYWRIGHT=true` in Railway Build Variables and set `INSPECTOR_ENABLED=true`. No browser runs in the background; Chromium only launches when `POST /api/v1/inspect` or `python -m app.cli inspect` is invoked.
+### 9. Running Microsoft-Rewards-Script Headlessly on Railway (No GUI)
+Railway builds the unified [Dockerfile](Dockerfile), which bundles Python 3.12, Node.js 24, `dist/`, and Patchright Chromium (`FORCE_HEADLESS=1` is enabled automatically).
+1. Attach a Railway Volume at `/data` — both `/data/rewards.db` and the script's `/data/config.json`, `/data/sessions/sessions.db`, and `/data/diagnostics/` persist across redeploys.
+2. Add your account variables in Railway Variables (e.g. `ACCOUNT_1_EMAIL`, `ACCOUNT_1_PASSWORD`, optional `ACCOUNT_1_TOTP_SECRET` / `ACCOUNT_1_RECOVERY_EMAIL`, plus `CONFIG_*` overrides such as `CONFIG_REWARDS_MODE=api` or `browser`).
+3. Enable scheduled daily runs by setting `SCRIPT_SCHEDULE_ENABLED=true` and `SCRIPT_RUN_TIME=09:05` (or trigger manually via `POST /api/v1/script/run` or `python -m app.cli run-script`).
+4. **Passwordless / Passkey / CAPTCHA-gated accounts:** Since Railway has no GUI, run `npm run manual-login -- email@example.com --platform both` locally to create `sessions/sessions.db`, then upload it to Railway:
+   ```bash
+   curl -X POST -H "Authorization: Bearer YOUR_API_AUTH_TOKEN" \
+        --data-binary @sessions/sessions.db \
+        https://<your-app>.up.railway.app/api/v1/script/sessions/import
+   ```
 
 ---
 
@@ -160,7 +202,13 @@ To include Chromium in the Docker image, pass build argument `INSTALL_PLAYWRIGHT
 
 All `/api/v1/*` and `/commands/*` endpoints require `Authorization: Bearer <API_AUTH_TOKEN>`.
 
-- `GET /health` — Unauthenticated healthcheck (`database`, `scheduler_running`, `timezone`, `version`)
+- `GET /health` — Unauthenticated healthcheck (`database`, `scheduler_running`, `timezone`, `version`, `script_ready`)
+- `GET /api/v1/script/status` — Node.js, Chromium, config, session DB & active run status
+- `POST /api/v1/script/run` — Start a headless `Microsoft-Rewards-Script` run (`202 Accepted`)
+- `POST /api/v1/script/stop` — Stop an active script run
+- `GET /api/v1/script/logs?tail=100` — View recent secret-redacted script logs
+- `POST /api/v1/script/sessions/regenerate` — Regenerate login sessions headlessly (`202 Accepted`)
+- `POST /api/v1/script/sessions/import` — Upload a locally-generated `sessions.db` (for passwordless/GUI-only logins) to `/data/sessions/sessions.db`
 - `GET /commands/status` — Service status & schedule summary
 - `GET /commands/today` — Today's activity checklist & daily note
 - `GET /commands/history?days=7` — Historical progress, completion rate & streak

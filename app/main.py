@@ -28,6 +28,10 @@ from app.models import (
     InspectionRequest,
     InspectionResult,
     ReminderTriggerRequest,
+    ScriptLogsResponse,
+    ScriptRunRecord,
+    ScriptRunRequest,
+    ScriptStatusResponse,
     StatusResponse,
     TodaySummary,
 )
@@ -41,6 +45,13 @@ from app.services.inspector import (
     inspect_dashboard_readonly,
 )
 from app.services.scheduler import ReminderScheduler
+from app.services.script_service import (
+    InvalidSessionDatabaseError,
+    ScriptAlreadyRunningError,
+    ScriptDisabledError,
+    ScriptService,
+    ScriptUnavailableError,
+)
 
 logger = logging.getLogger(__name__)
 _bearer_scheme = HTTPBearer(auto_error=False)
@@ -61,8 +72,13 @@ def create_app(
     db = Database(resolved_settings.database_path)
     activity_service = ActivityService(db, resolved_settings)
     discord_notifier = notifier or DiscordNotifier(resolved_settings)
+    script_service = ScriptService(resolved_settings, db)
     scheduler = ReminderScheduler(
-        resolved_settings, db, activity_service, discord_notifier
+        resolved_settings,
+        db,
+        activity_service,
+        discord_notifier,
+        script_service=script_service,
     )
     command_service = CommandService(
         resolved_settings, db, activity_service, scheduler
@@ -71,7 +87,23 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         db.initialize()
+        if resolved_settings.script_enabled:
+            try:
+                script_service.ensure_runtime_files()
+            except Exception as exc:
+                logger.warning(
+                    "Failed to initialize script runtime files",
+                    extra={"error": str(exc)},
+                )
         scheduler.start()
+        if resolved_settings.script_enabled and resolved_settings.script_run_on_startup:
+            try:
+                await script_service.start_run(mode="run")
+            except Exception as exc:
+                logger.warning(
+                    "Failed to start initial script run on startup",
+                    extra={"error": str(exc)},
+                )
         if resolved_settings.notify_on_startup:
             try:
                 await discord_notifier.send_startup_notification(
@@ -86,6 +118,8 @@ def create_app(
             yield
         finally:
             scheduler.shutdown()
+            if script_service.is_running:
+                await script_service.stop_run()
             if resolved_settings.notify_on_shutdown:
                 try:
                     await discord_notifier.send_shutdown_notification()
@@ -117,6 +151,7 @@ def create_app(
     app.state.notifier = discord_notifier
     app.state.scheduler = scheduler
     app.state.command_service = command_service
+    app.state.script_service = script_service
 
     def require_bearer_auth(
         credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_scheme),
@@ -164,12 +199,14 @@ def create_app(
     @app.get("/health", response_model=HealthResponse, tags=["health"])
     def health_check() -> JSONResponse:
         db_ok = db.ping()
+        script_status = script_service.get_status()
         payload = HealthResponse(
             status="ok" if db_ok else "degraded",
             database="ok" if db_ok else "error",
             scheduler_running=scheduler.is_running,
             timezone=resolved_settings.reminder_timezone,
             version=__version__,
+            script_ready=script_status.ready,
         )
         http_code = (
             status.HTTP_200_OK if db_ok else status.HTTP_503_SERVICE_UNAVAILABLE
@@ -396,6 +433,114 @@ def create_app(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
             ) from exc
         except DisallowedUrlError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
+            ) from exc
+
+    # ------------------------------------------------------------------
+    # Integrated Microsoft-Rewards-Script (Headless Runner & Sessions)
+    # ------------------------------------------------------------------
+    @app.get(
+        "/api/v1/script/status",
+        response_model=ScriptStatusResponse,
+        dependencies=[Depends(require_bearer_auth)],
+        tags=["script"],
+    )
+    def get_script_status() -> ScriptStatusResponse:
+        return script_service.get_status()
+
+    @app.post(
+        "/api/v1/script/run",
+        response_model=ScriptRunRecord,
+        status_code=status.HTTP_202_ACCEPTED,
+        dependencies=[Depends(require_bearer_auth)],
+        tags=["script"],
+    )
+    async def start_script_run(
+        payload: ScriptRunRequest | None = None,
+    ) -> ScriptRunRecord:
+        req = payload or ScriptRunRequest()
+        try:
+            return await script_service.start_run(mode=req.mode, args=req.args)
+        except ScriptDisabledError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
+            ) from exc
+        except ScriptAlreadyRunningError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+            ) from exc
+        except ScriptUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+            ) from exc
+
+    @app.post(
+        "/api/v1/script/stop",
+        dependencies=[Depends(require_bearer_auth)],
+        tags=["script"],
+    )
+    async def stop_script_run(force: bool = Query(default=False)) -> dict[str, Any]:
+        stopped = await script_service.stop_run(force=force)
+        if stopped is None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="No script run is currently active",
+            )
+        return {"stopped": True, "run": stopped.model_dump()}
+
+    @app.get(
+        "/api/v1/script/logs",
+        response_model=ScriptLogsResponse,
+        dependencies=[Depends(require_bearer_auth)],
+        tags=["script"],
+    )
+    def get_script_logs(tail: int = Query(default=100, ge=1, le=500)) -> ScriptLogsResponse:
+        return script_service.get_logs(tail=tail)
+
+    @app.post(
+        "/api/v1/script/sessions/regenerate",
+        response_model=ScriptRunRecord,
+        status_code=status.HTTP_202_ACCEPTED,
+        dependencies=[Depends(require_bearer_auth)],
+        tags=["script"],
+    )
+    async def regenerate_script_sessions(
+        payload: ScriptRunRequest | None = None,
+    ) -> ScriptRunRecord:
+        args = payload.args if payload else []
+        try:
+            return await script_service.start_run(
+                mode="regenerate_sessions", args=args
+            )
+        except ScriptDisabledError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)
+            ) from exc
+        except ScriptAlreadyRunningError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT, detail=str(exc)
+            ) from exc
+        except ScriptUnavailableError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+            ) from exc
+
+    @app.post(
+        "/api/v1/script/sessions/import",
+        dependencies=[Depends(require_bearer_auth)],
+        tags=["script"],
+    )
+    async def import_script_sessions(request: Request) -> dict[str, Any]:
+        if not resolved_settings.script_enabled:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Script runner is disabled (SCRIPT_ENABLED=false)",
+            )
+        raw_bytes = await request.body()
+        try:
+            return script_service.import_sessions_db(raw_bytes)
+        except InvalidSessionDatabaseError as exc:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)
             ) from exc

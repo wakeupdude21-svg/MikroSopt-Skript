@@ -8,10 +8,25 @@ venv/
 .coverage
 htmlcov/
 
+# Node.js / TypeScript (Microsoft-Rewards-Script)
+node_modules/
+dist/
+sessions/
+.dev/
+/config.json
+/config/
+/diagnostics
+note
+.playwright-chromium-installed
+.stfolder/
+*.bak
+*.log
+
 # Environment & Secrets
 .env
 .env.*
 !.env.example
+!env.example
 
 # Local SQLite database
 data/

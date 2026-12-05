@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from apscheduler.events import EVENT_JOB_ERROR, JobExecutionEvent
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
@@ -16,6 +16,9 @@ from app.logging_config import redact_secrets
 from app.models import NotificationType
 from app.services.activity_service import ActivityService
 from app.services.discord_notifier import DiscordNotifier
+
+if TYPE_CHECKING:
+    from app.services.script_service import ScriptService
 
 logger = logging.getLogger(__name__)
 
@@ -29,11 +32,13 @@ class ReminderScheduler:
         db: Database,
         activity_service: ActivityService,
         notifier: DiscordNotifier,
+        script_service: ScriptService | None = None,
     ) -> None:
         self.settings = settings
         self.db = db
         self.activity_service = activity_service
         self.notifier = notifier
+        self.script_service = script_service
         self._scheduler: AsyncIOScheduler | None = None
 
     @property
@@ -79,6 +84,26 @@ class ReminderScheduler:
                 ),
                 id="upcoming_activity",
                 name="Upcoming Rewards Routine Alert",
+                replace_existing=True,
+                coalesce=True,
+                max_instances=1,
+                misfire_grace_time=300,
+            )
+
+        if (
+            self.script_service is not None
+            and self.settings.script_enabled
+            and self.settings.script_schedule_enabled
+        ):
+            self._scheduler.add_job(
+                self.run_scheduled_script,
+                trigger=CronTrigger(
+                    hour=self.settings.script_run_hour,
+                    minute=self.settings.script_run_minute,
+                    timezone=self.settings.tz,
+                ),
+                id="daily_script_run",
+                name="Daily Microsoft Rewards Script Run",
                 replace_existing=True,
                 coalesce=True,
                 max_instances=1,
@@ -238,3 +263,52 @@ class ReminderScheduler:
             "attempts": attempts,
             "error": error_message,
         }
+
+    async def run_scheduled_script(self, *, force: bool = False) -> dict[str, Any]:
+        """Run Microsoft-Rewards-Script on schedule with daily deduplication."""
+        if self.script_service is None or not self.settings.script_enabled:
+            return {"status": "disabled"}
+
+        today_str = self.activity_service.current_local_date()
+        slot_type = "script_run"
+        if not force and not self.db.claim_notification_slot(today_str, slot_type):
+            logger.info("Skipping duplicate daily script run", extra={"date": today_str})
+            return {"status": "skipped_duplicate", "date": today_str}
+
+        try:
+            result = await self.script_service.run_once(mode="run")
+            ok = result.status == "succeeded"
+            self.db.record_notification_result(
+                today_str,
+                slot_type,
+                success=ok,
+                attempts=1,
+                error_message=result.error,
+            )
+            self.db.update_scheduler_state(
+                "daily_script_run",
+                last_run_at=utc_now_iso(),
+                last_status=result.status,
+                next_run_at=self.get_next_run_iso("daily_script_run"),
+                last_error=result.error,
+            )
+            if not ok and result.error:
+                await self.notifier.send_error_notification(
+                    context="daily_script_run",
+                    error_message=result.error,
+                )
+            return result.model_dump()
+        except Exception as exc:
+            err = redact_secrets(f"{type(exc).__name__}: {exc}", self.settings.secret_strings())
+            self.db.record_notification_result(
+                today_str,
+                slot_type,
+                success=False,
+                attempts=1,
+                error_message=err,
+            )
+            await self.notifier.send_error_notification(
+                context="daily_script_run",
+                error_message=err,
+            )
+            return {"status": "failed", "date": today_str, "error": err}

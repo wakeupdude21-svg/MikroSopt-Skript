@@ -18,6 +18,7 @@ from app.services.discord_commands import register_discord_slash_commands
 from app.services.discord_notifier import DiscordNotifier
 from app.services.inspector import inspect_dashboard_readonly
 from app.services.scheduler import ReminderScheduler
+from app.services.script_service import ScriptService
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,15 @@ def main(argv: list[str] | None = None) -> int:
         "--url", default="https://rewards.bing.com/", help="Allowlisted HTTPS URL"
     )
 
+    script_parser = sub.add_parser(
+        "run-script", help="Execute one-shot headless Microsoft-Rewards-Script run"
+    )
+    script_parser.add_argument(
+        "--regenerate-sessions",
+        action="store_true",
+        help="Regenerate saved login sessions instead of running full rewards tasks",
+    )
+
     args = parser.parse_args(argv)
     settings = get_settings()
 
@@ -100,6 +110,19 @@ def main(argv: list[str] | None = None) -> int:
         result = asyncio.run(inspect_dashboard_readonly(args.url, settings))
         print(result.model_dump_json(indent=2))
         return 0
+
+    if args.command == "run-script":
+        configure_logging(settings.log_level, settings.log_format, settings.secret_strings())
+        db = Database(settings.database_path)
+        db.initialize()
+        svc = ScriptService(settings, db)
+        try:
+            mode = "regenerate_sessions" if args.regenerate_sessions else "run"
+            result = asyncio.run(svc.run_once(mode=mode))
+            print(result.model_dump_json(indent=2))
+            return 0 if result.status == "succeeded" else 1
+        finally:
+            db.close()
 
     if args.command == "run" and settings.run_mode == "cron":
         return asyncio.run(_run_cron_once(upcoming=False, force=False))

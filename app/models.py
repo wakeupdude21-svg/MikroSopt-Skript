@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -159,6 +159,7 @@ class HealthResponse(BaseModel):
     scheduler_running: bool
     timezone: str
     version: str
+    script_ready: bool = False
 
 
 class CommandResponse(BaseModel):
@@ -197,3 +198,53 @@ class InspectionResult(BaseModel):
     visible_items: list[str]
     inspected_at: datetime
     note: str
+
+
+class ScriptRunRecord(BaseModel):
+    """Summary of an active or completed Node.js script execution."""
+
+    run_id: str
+    mode: Literal["run", "regenerate_sessions"]
+    status: Literal["running", "succeeded", "failed", "stopped", "timed_out"]
+    started_at: str
+    finished_at: str | None = None
+    exit_code: int | None = None
+    duration_seconds: float | None = None
+    error: str | None = None
+
+
+class ScriptStatusResponse(BaseModel):
+    """Runtime readiness and execution status for Microsoft-Rewards-Script."""
+
+    enabled: bool
+    ready: bool
+    node_available: bool
+    node_version: str | None = None
+    dist_built: bool
+    chromium_available: bool
+    headless_forced: bool
+    config_path: str
+    config_exists: bool
+    session_path: str
+    session_db_exists: bool
+    accounts_configured: int
+    running: bool
+    current_run: ScriptRunRecord | None = None
+    last_run: ScriptRunRecord | None = None
+    issues: list[str] = Field(default_factory=list)
+
+
+class ScriptRunRequest(BaseModel):
+    """Request payload to start a headless Microsoft-Rewards-Script run."""
+
+    mode: Literal["run", "regenerate_sessions"] = Field(default="run")
+    args: list[str] = Field(default_factory=list)
+
+
+class ScriptLogsResponse(BaseModel):
+    """Recent redacted log output from the Node.js script runner."""
+
+    running: bool
+    run_id: str | None = None
+    lines: list[str]
+    total_buffered: int

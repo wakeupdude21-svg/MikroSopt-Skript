@@ -1,0 +1,15 @@
+dist/
+node_modules/
+sessions/
+diagnostics/
+.venv/
+venv/
+.pytest_cache/
+data/
+app/
+tests/
+README.md
+PROGRESS.md
+RESEARCH.md
+DEPLOYMENT_CHECKLIST.md
+docs/SCRIPT_README.md

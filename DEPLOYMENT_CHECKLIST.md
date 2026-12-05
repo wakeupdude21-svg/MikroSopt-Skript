@@ -28,8 +28,8 @@ Use this checklist before and immediately after deploying **Microsoft Rewards Co
   - `healthcheckTimeout = 60`
   - `restartPolicyType = "ON_FAILURE"`
 - [ ] Confirm `Dockerfile` runtime settings:
-  - Base image: `python:3.12-slim-bookworm`
-  - `INSTALL_PLAYWRIGHT=false` by default (minimal image, zero background browser). Set `INSTALL_PLAYWRIGHT=true` as a Railway Build Variable **only** if you plan to use on-demand `/api/v1/inspect`.
+  - Unified multi-stage image: `node:24-bookworm-slim` (builds `dist/`) + `python:3.12-slim-bookworm` runtime with Node 24 and Patchright Chromium (`INSTALL_SCRIPT_BROWSER=true`, `FORCE_HEADLESS=1`).
+  - `INSTALL_PLAYWRIGHT=false` by default for the optional Python `/api/v1/inspect` browser.
   - App binds to `0.0.0.0` on `$PORT`.
 
 ---

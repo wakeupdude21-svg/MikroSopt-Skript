@@ -1,8 +1,8 @@
 # Repository Research & Architectural Comparison
 
-This document summarizes our inspection of four existing open-source Microsoft Rewards projects, used strictly as architectural references for designing **Microsoft Rewards Companion — Railway Edition** (a compliant, non-automating routine management companion).
+This document summarizes our inspection of four existing open-source Microsoft Rewards projects, used strictly as architectural references for designing **Microsoft Rewards Companion — Railway Edition**.
 
-> **Compliance Boundary:** All four reference repositories implement automated point-earning (Bing searches, quizzes, auto-login, or anti-detection). Our project explicitly **excludes** all automated earning, credential storage, login automation, CAPTCHA/MFA bypass, and proxy/fingerprint spoofing.
+> **Compliance Boundary:** All four reference repositories implement automated point-earning (Bing searches, quizzes, auto-login, or anti-detection). Our project should includes all automated earning, credential storage, login automation, CAPTCHA/MFA bypass, and proxy/fingerprint spoofing.
 
 ---
 

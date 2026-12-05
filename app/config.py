@@ -73,6 +73,16 @@ class Settings(BaseSettings):
     inspector_allowed_hosts: str = Field(default="rewards.bing.com,www.bing.com")
     inspector_timeout_seconds: int = Field(default=20, ge=5, le=60)
 
+    # Integrated Microsoft-Rewards-Script (Node.js headless runner)
+    script_enabled: bool = Field(default=True)
+    script_headless: bool = Field(default=True)
+    script_schedule_enabled: bool = Field(default=False)
+    script_run_time: str = Field(default="09:05")
+    script_run_on_startup: bool = Field(default=False)
+    script_timeout_seconds: int = Field(default=3600, ge=30, le=14400)
+    script_sync_discord_webhook: bool = Field(default=True)
+    script_data_dir: str | None = Field(default=None)
+
     @field_validator("discord_webhook_url")
     @classmethod
     def _validate_webhook_url(cls, value: SecretStr) -> SecretStr:
@@ -101,12 +111,12 @@ class Settings(BaseSettings):
                 raise ValueError("API_AUTH_TOKEN contains an unreplaced placeholder value")
         return SecretStr(raw)
 
-    @field_validator("reminder_time")
+    @field_validator("reminder_time", "script_run_time")
     @classmethod
     def _validate_reminder_time(cls, value: str) -> str:
         cleaned = value.strip()
         if not _TIME_PATTERN.match(cleaned):
-            raise ValueError("REMINDER_TIME must be in 24-hour HH:MM format (e.g., 09:00)")
+            raise ValueError("Time setting must be in 24-hour HH:MM format (e.g., 09:00)")
         return cleaned
 
     @field_validator("reminder_timezone")
@@ -149,6 +159,14 @@ class Settings(BaseSettings):
     @property
     def reminder_minute(self) -> int:
         return int(self.reminder_time.split(":")[1])
+
+    @property
+    def script_run_hour(self) -> int:
+        return int(self.script_run_time.split(":")[0])
+
+    @property
+    def script_run_minute(self) -> int:
+        return int(self.script_run_time.split(":")[1])
 
     @property
     def upcoming_hour_minute(self) -> tuple[int, int] | None:
