@@ -9,10 +9,10 @@ venv/
 htmlcov/
 
 # Node.js / TypeScript (Microsoft-Rewards-Script)
-node_modules/
-dist/
-sessions/
-.dev/
+/node_modules/
+/dist/
+/sessions/
+/.dev/
 /config.json
 /config/
 /diagnostics
@@ -29,7 +29,7 @@ note
 !env.example
 
 # Local SQLite database
-data/
+/data/
 *.db
 *.db-shm
 *.db-wal
