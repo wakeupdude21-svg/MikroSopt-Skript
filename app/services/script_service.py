@@ -451,6 +451,13 @@ class ScriptService:
                 await self._terminate_process(proc, force=False)
                 await readers
                 exit_code = proc.returncode
+            except asyncio.CancelledError:
+                status_final = "stopped"
+                readers.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await readers
+                await self._terminate_process(proc, force=False)
+                raise
         except Exception as exc:
             err_msg = self._redact(f"{type(exc).__name__}: {exc}")
             logger.exception("Script subprocess execution failed", extra={"error": err_msg})

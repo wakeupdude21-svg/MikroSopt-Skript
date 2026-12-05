@@ -121,6 +121,8 @@ def main(argv: list[str] | None = None) -> int:
             result = asyncio.run(svc.run_once(mode=mode))
             print(result.model_dump_json(indent=2))
             return 0 if result.status == "succeeded" else 1
+        except KeyboardInterrupt:
+            return 130
         finally:
             db.close()
 
