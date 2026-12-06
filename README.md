@@ -56,8 +56,6 @@ A lightweight headless companion service for managing your daily **Microsoft Rew
 - **Optional Ephemeral Playwright Inspector:** Disabled by default (`INSPECTOR_ENABLED=false`). Zero background browser processes; only launches Chromium on-demand for read-only allowlisted page inspection and immediately stops if a login/verification gate is detected.
 - **Security & Reliability:** Startup environment validation, structured JSON logging to `stdout`, automatic secret redaction filter, Discord retry + `429 Retry-After` backoff, graceful shutdown, `/health` check, and automatic hiding of `/docs`, `/redoc`, and `/openapi.json` when `ENVIRONMENT=production`.
 
-> See [DEPLOYMENT_CHECKLIST.md](DEPLOYMENT_CHECKLIST.md) for the complete pre-deploy and post-deploy verification checklist.
-
 ---
 
 ## Quick Local Setup
