@@ -123,6 +123,20 @@ A lightweight headless companion service for managing your daily **Microsoft Rew
 | `INSPECTOR_ENABLED` | No | `false` | Enable on-demand read-only Playwright inspector |
 | `INSPECTOR_ALLOWED_HOSTS` | No | `rewards.bing.com,www.bing.com` | Comma-separated allowlist for read-only inspection |
 | `INSPECTOR_TIMEOUT_SECONDS` | No | `20` | Page load timeout for on-demand inspection |
+| `SCRIPT_ENABLED` | No | `true` | Enable integrated Node.js `Microsoft-Rewards-Script` runner & `/api/v1/script/*` API |
+| `SCRIPT_HEADLESS` | No | `true` | Force headless Chromium (`FORCE_HEADLESS=1`, required on Railway) |
+| `SCRIPT_SCHEDULE_ENABLED` | No | `false` | Enable daily scheduled script runs via APScheduler |
+| `SCRIPT_RUN_TIME` | No | `09:05` | Daily script run time in 24-hour `HH:MM` format (`REMINDER_TIMEZONE`) |
+| `SCRIPT_RUN_ON_STARTUP` | No | `false` | Trigger a script run automatically when the service starts |
+| `SCRIPT_TIMEOUT_SECONDS` | No | `3600` | Maximum duration (seconds) per script execution (`30`–`14400`) |
+| `SCRIPT_SYNC_DISCORD_WEBHOOK` | No | `true` | Forward `DISCORD_WEBHOOK_URL` to script unless `CONFIG_DISCORD_*` is set |
+| `SCRIPT_DATA_DIR` | No | *(auto)* | Persistent script directory (auto-uses `/data` when `DATABASE_PATH` is under `/data`) |
+| `ACCOUNT_N_EMAIL` | Script | — | Microsoft account email (`ACCOUNT_1_EMAIL`, `ACCOUNT_2_EMAIL`, ...) |
+| `ACCOUNT_N_PASSWORD` | No | `""` | Optional password (not needed while valid `sessions.db` cookies exist) |
+| `ACCOUNT_N_TOTP_SECRET` | No | `""` | Optional 2FA TOTP secret for headless re-login |
+| `ACCOUNT_N_RECOVERY_EMAIL` | No | `""` | Optional recovery email for verification flows |
+| `CONFIG_REWARDS_MODE` | No | `browser` | Set `api` on Railway to close Chromium after sign-in and save RAM |
+| `CONFIG_EXPERIMENTAL_BLOCK_MEDIA` | No | `false` | Set `true` on Railway to block images/video/audio in Chromium |
 
 ---
 
@@ -184,17 +198,104 @@ If you prefer Railway's native Cron scheduler for one-shot reminders:
    python -m app.cli register-commands
    ```
 
-### 9. Running Microsoft-Rewards-Script Headlessly on Railway (No GUI)
-Railway builds the unified [Dockerfile](Dockerfile), which bundles Python 3.12, Node.js 24, `dist/`, and Patchright Chromium (`FORCE_HEADLESS=1` is enabled automatically).
-1. Attach a Railway Volume at `/data` — both `/data/rewards.db` and the script's `/data/config.json`, `/data/sessions/sessions.db`, and `/data/diagnostics/` persist across redeploys.
-2. Add your account variables in Railway Variables (e.g. `ACCOUNT_1_EMAIL`, `ACCOUNT_1_PASSWORD`, optional `ACCOUNT_1_TOTP_SECRET` / `ACCOUNT_1_RECOVERY_EMAIL`, plus `CONFIG_*` overrides such as `CONFIG_REWARDS_MODE=api` or `browser`).
-3. Enable scheduled daily runs by setting `SCRIPT_SCHEDULE_ENABLED=true` and `SCRIPT_RUN_TIME=09:05` (or trigger manually via `POST /api/v1/script/run` or `python -m app.cli run-script`).
-4. **Passwordless / Passkey / CAPTCHA-gated accounts:** Since Railway has no GUI, run `npm run manual-login -- email@example.com --platform both` locally to create `sessions/sessions.db`, then upload it to Railway:
+### 8. Running Microsoft-Rewards-Script Headlessly on Railway (No GUI)
+
+Railway builds the unified [Dockerfile](Dockerfile) (Node.js 24, Python 3.12, `dist/`, and Patchright Chromium with `FORCE_HEADLESS=1`).
+
+#### A. Configure Railway Variables
+In Railway **Variables**, add:
+```dotenv
+# Core Companion & Auth
+DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/YOUR_ID/YOUR_TOKEN
+API_AUTH_TOKEN=your-strong-random-bearer-token
+DATABASE_PATH=/data/rewards.db
+REMINDER_TIMEZONE=Asia/Kathmandu
+
+# Recommended for Railway container RAM & headless operation
+SCRIPT_ENABLED=true
+SCRIPT_HEADLESS=true
+CONFIG_REWARDS_MODE=api
+CONFIG_EXPERIMENTAL_BLOCK_MEDIA=true
+
+# Daily automatic script schedule
+SCRIPT_SCHEDULE_ENABLED=true
+SCRIPT_RUN_TIME=09:05
+
+# Accounts (add one block per account)
+ACCOUNT_1_EMAIL=first@example.com
+ACCOUNT_2_EMAIL=second@example.com
+# Optional fallback credentials for headless re-login if cookies expire:
+# ACCOUNT_1_PASSWORD=...
+# ACCOUNT_1_TOTP_SECRET=...
+# ACCOUNT_1_RECOVERY_EMAIL=...
+```
+
+> **Note:** On Railway's 512 MB–1 GB containers, setting `CONFIG_REWARDS_MODE=api` and `CONFIG_EXPERIMENTAL_BLOCK_MEDIA=true` prevents Chromium out-of-memory crashes by closing the browser right after sign-in and executing tasks/searches over HTTP.
+
+#### B. Generate `sessions/sessions.db` Locally & Upload to Railway
+If your accounts use passwordless / passkey / Authenticator / email-code sign-in, generate `sessions.db` once on your local desktop and upload it to Railway's `/data` volume:
+
+1. Locally in the project root, ensure dependencies are built and create `config.json` + `.env`:
    ```bash
-   curl -X POST -H "Authorization: Bearer YOUR_API_AUTH_TOKEN" \
-        --data-binary @sessions/sessions.db \
-        https://<your-app>.up.railway.app/api/v1/script/sessions/import
+   npm ci
+   npm run install:browser
+   npm run build
+   cp config.example.json config.json
    ```
+   *(On Windows `cmd.exe`, use `copy config.example.json config.json`.)*
+
+2. Add every account email to your local `.env` (leave `ACCOUNT_*_SAVE_FINGERPRINT_*` unset or `true`—never `false`, otherwise the script will discard cookies on Railway when fingerprint pairing fails):
+   ```dotenv
+   ACCOUNT_1_EMAIL=first@example.com
+   ACCOUNT_2_EMAIL=second@example.com
+   ```
+
+3. Sign in manually for each account (`--fresh` guarantees a clean session + paired fingerprint):
+   ```bash
+   npm run manual-login -- first@example.com --platform both --fresh
+   npm run manual-login -- second@example.com --platform both --fresh
+   ```
+   Stay on `https://rewards.bing.com/` for 5 seconds on both the mobile and desktop browser windows until each saves to `sessions/sessions.db`.
+
+4. Make sure your Railway **Volume is mounted at `/data`** and no script run is currently active (if one is running, stop it via `POST /api/v1/script/stop`—imports return `409 Conflict` while active and automatically clean stale `-wal`/`-shm` files). Upload `sessions/sessions.db`:
+
+   - **macOS / Linux (`bash`):**
+     ```bash
+     curl -X POST -H "Authorization: Bearer YOUR_API_AUTH_TOKEN" \
+          --data-binary @sessions/sessions.db \
+          https://YOUR_RAILWAY_DOMAIN/api/v1/script/sessions/import
+     ```
+   - **Windows Command Prompt (`cmd.exe`, single line):**
+     ```bat
+     curl -X POST -H "Authorization: Bearer YOUR_API_AUTH_TOKEN" --data-binary @sessions\sessions.db https://YOUR_RAILWAY_DOMAIN/api/v1/script/sessions/import
+     ```
+   - **Windows PowerShell:**
+     ```powershell
+     Invoke-RestMethod -Method Post -Uri "https://YOUR_RAILWAY_DOMAIN/api/v1/script/sessions/import" -Headers @{ Authorization = "Bearer YOUR_API_AUTH_TOKEN" } -InFile "sessions\sessions.db" -ContentType "application/octet-stream"
+     ```
+
+#### C. Verify & Run on Railway
+Use your Railway public domain (`Service → Settings → Networking`) and `API_AUTH_TOKEN`:
+
+- **Check readiness** (`ready: true`, `session_db_exists: true`, `accounts_configured`):
+  ```bat
+  curl -H "Authorization: Bearer YOUR_API_AUTH_TOKEN" https://YOUR_RAILWAY_DOMAIN/api/v1/script/status
+  ```
+- **Trigger a run manually:**
+  ```bat
+  curl -X POST -H "Authorization: Bearer YOUR_API_AUTH_TOKEN" https://YOUR_RAILWAY_DOMAIN/api/v1/script/run
+  ```
+- **Inspect recent logs:**
+  ```bat
+  curl -H "Authorization: Bearer YOUR_API_AUTH_TOKEN" "https://YOUR_RAILWAY_DOMAIN/api/v1/script/logs?tail=100"
+  ```
+- **Or run once interactively inside the Railway Console tab:**
+  ```bash
+  python -m app.cli run-script
+  ```
+
+### 9. (Optional) Enabling Read-Only Playwright Inspection in Docker
+To include an additional browser binary for the Python `/api/v1/inspect` endpoint, pass build argument `INSTALL_PLAYWRIGHT=true` in Railway Build Variables and set `INSPECTOR_ENABLED=true`. No browser runs in the background; Chromium only launches when `POST /api/v1/inspect` or `python -m app.cli inspect` is invoked.
 
 ---
 
